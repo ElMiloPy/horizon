@@ -1763,6 +1763,7 @@ mod tests {
             ui_at: None,
             title_drawn: false,
             menu: StartupMenu::default(),
+            touch_pointer: Default::default(),
             error: None,
         }
     }

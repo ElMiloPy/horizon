@@ -26,17 +26,33 @@ pub fn prepare() -> Startup {
     horizon_mod_package::holder::enter();
     game::exit_if_supervisor_is_gone();
     let result: crate::Result<_> = (|| {
-        let mut command = std::process::Command::new(std::env::current_exe()?);
-        command.args(std::env::args_os().skip(1));
+        #[cfg(target_os = "android")]
+        let command = {
+            let mut c = std::process::Command::new("horizon-android");
+            c.args(crate::android::args());
+            c
+        };
+        #[cfg(not(target_os = "android"))]
+        let command = {
+            let mut c = std::process::Command::new(std::env::current_exe()?);
+            c.args(std::env::args_os().skip(1));
+            c
+        };
         let launch = LaunchArguments::for_command(&command)?;
         let options = game::Options::validate(launch.clone())?;
         Ok((launch, options))
     })();
     let (launch, options) = result.unwrap_or_else(|error| {
         eprintln!("Horizon: {error}");
+        #[cfg(target_os = "android")]
+        crate::android::finish_and_exit();
+        #[cfg(not(target_os = "android"))]
         std::process::exit(game::exit_code::USAGE);
     });
     let Some(options) = options else {
+        #[cfg(target_os = "android")]
+        crate::android::finish_and_exit();
+        #[cfg(not(target_os = "android"))]
         std::process::exit(0);
     };
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -48,6 +64,31 @@ pub fn prepare() -> Startup {
         options,
         _capture: capture,
     }
+}
+
+#[cfg(target_os = "android")]
+pub fn main() {
+    let _ = horizon_engine_slots::install_platform(horizon_engine_slots::Platform {
+        install_packages: |_, _| {},
+        install_registration_data: |_| {},
+        install_parts: |_, _, _| Ok(()),
+        profiler_is_enabled: || false,
+        profiler_start: || false,
+        profiler_stop: || {},
+        profiler_summary: || String::new(),
+        profiler_firefox_profile: || Err("profiler unavailable".into()),
+    });
+    let startup = prepare();
+    start(
+        horizon_mod_package::runtime::Runtime::default(),
+        |_, _| (Vec::new(), ()),
+        CodeRuntime {
+            initialize: |_| {},
+            refusal: |_| None,
+            startup_refused: |_| false,
+        },
+        startup,
+    );
 }
 
 /// Refuse startup if any merged copy could not be installed, before loading any mod.
@@ -110,6 +151,7 @@ pub fn start<G>(
         _capture,
     } = startup;
     runtime_environment::capture(&launch);
+    #[cfg(not(feature = "system-allocator"))]
     horizon_threads::configure_allocator();
     horizon_chat_filter::install();
     // OptiFine's and Polytone's pack formats (platform, docs/layers.md), before any pack loads.
@@ -173,6 +215,10 @@ pub fn start<G>(
     // Mod loading emits refusals; both client and dedicated logs must exist first.
     let (_ids, _loaded_code) = load(&native, &launch);
     crash::install(home.clone(), side);
+    #[cfg(target_os = "android")]
+    crash::on_report(|_, report| {
+        crate::android::write_crash_file(&report.text());
+    });
     if horizon_world::native_load_hooks::install(
         horizon_world::native_load_hooks::NativeLoadHooks {
             item_ability_default: horizon_items::item_abilities::vanilla_can_perform,
@@ -238,6 +284,8 @@ pub fn start<G>(
         let usage = error.is::<game::UsageError>() || missing_mods;
         if !missing_mods {
             log::error!("Horizon: {error}");
+            #[cfg(target_os = "android")]
+            crate::android::write_crash_file(&format!("ERROR: {error}"));
         }
         logging::flush();
         // The report's path is the last line on stderr (crash::SAVED_LINE).
@@ -251,6 +299,9 @@ pub fn start<G>(
             eprintln!("Press Enter to close.");
             let _ = std::io::stdin().read_line(&mut String::new());
         }
+        #[cfg(target_os = "android")]
+        crate::android::finish_and_exit();
+        #[cfg(not(target_os = "android"))]
         std::process::exit(if usage {
             game::exit_code::USAGE
         } else {
@@ -263,6 +314,8 @@ pub fn start<G>(
     if game::exit_code::restart_requested() {
         std::process::exit(game::exit_code::RESTART);
     }
+    #[cfg(target_os = "android")]
+    crate::android::finish_and_exit();
 }
 
 pub(crate) fn install_client_hooks() {
